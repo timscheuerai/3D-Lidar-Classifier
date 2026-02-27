@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D LiDAR Labeller</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.167.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.167.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- ======== Upload Panel (shown before a cloud is loaded) ======== -->
+  <div id="upload-panel">
+    <h1>3D LiDAR Labeller</h1>
+    <p class="subtitle">Upload a PLY point cloud for automatic semantic labelling (PTv3 + ScanNet200)</p>
+
+    <div class="upload-row">
+      <div id="drop-zone-ply" class="drop-zone" tabindex="0" role="button" aria-label="Drop a PLY file here or click to browse">
+        <div class="drop-zone-content">
+          <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span class="drop-label"><strong>Point Cloud</strong> (.ply)</span>
+          <span class="drop-sublabel">PLY export from Polycam / KIRI Engine</span>
+        </div>
+        <input type="file" id="file-input-ply" accept=".ply" hidden />
+      </div>
+    </div>
+
+    <p class="vocab-note">200 ScanNet200 semantic classes (fixed vocabulary)</p>
+
+    <button id="upload-btn" disabled>Upload &amp; Process</button>
+
+    <!-- Status area -->
+    <div id="status-area" class="hidden">
+      <div id="progress-bar-track">
+        <div id="progress-bar-fill"></div>
+      </div>
+      <p id="status-message">Waiting...</p>
+    </div>
+  </div>
+
+  <!-- ======== Viewer (shown after processing completes) ======== -->
+  <div id="viewer-wrapper" class="hidden">
+    <div id="viewer-container"></div>
+
+    <!-- Toolbar -->
+    <div id="toolbar">
+      <button id="btn-back" title="Upload another scan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <div class="toolbar-divider"></div>
+      <button id="btn-original" class="active" title="Original colours">Original</button>
+      <button id="btn-labels" title="Label colours">Labels</button>
+      <div class="toolbar-divider"></div>
+      <label class="point-size-control" title="Point size">
+        <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4"/></svg>
+        <input type="range" id="point-size-slider" min="0.5" max="8" step="0.25" value="2" />
+      </label>
+      <div class="toolbar-divider"></div>
+      <span id="point-count-info" class="point-count-info" title="Points displayed / total"></span>
+      <div class="toolbar-divider"></div>
+      <button id="btn-download" title="Download labelled PLY">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download PLY
+      </button>
+    </div>
+
+    <!-- Legend sidebar -->
+    <div id="legend-panel">
+      <h3>Labels</h3>
+      <ul id="legend-list"></ul>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initViewer, loadPointCloud, setColorMode, setPointSize, getPointCloudBuffer, getPointStats } from './viewer.js';
+
+    // ---- DOM refs ----
+    const dropZonePly    = document.getElementById('drop-zone-ply');
+    const fileInputPly   = document.getElementById('file-input-ply');
+    const uploadBtn      = document.getElementById('upload-btn');
+    const statusArea     = document.getElementById('status-area');
+    const statusMsg      = document.getElementById('status-message');
+    const progressFill   = document.getElementById('progress-bar-fill');
+    const uploadPanel    = document.getElementById('upload-panel');
+    const viewerWrapper  = document.getElementById('viewer-wrapper');
+    const legendList     = document.getElementById('legend-list');
+    const btnOriginal    = document.getElementById('btn-original');
+    const btnLabels      = document.getElementById('btn-labels');
+    const btnDownload    = document.getElementById('btn-download');
+    const btnBack        = document.getElementById('btn-back');
+    const pointSlider    = document.getElementById('point-size-slider');
+
+    let selectedPly = null;
+
+    // ---- Fetch ScanNet200 label names from backend ----
+    let LABEL_NAMES = [];
+    fetch('/api/labels').then(r => r.json()).then(data => {
+      LABEL_NAMES = data.labels || [];
+    }).catch(() => {});
+
+    function updateUploadBtn() {
+      uploadBtn.disabled = !selectedPly;
+    }
+
+    // ---- PLY file selection ----
+    function setupDropZone(zone, input, accept, onSelect) {
+      zone.addEventListener('click', () => input.click());
+      zone.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
+      input.addEventListener('change', () => { if (input.files.length) onSelect(input.files[0]); });
+      zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
+      zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+      zone.addEventListener('drop', e => {
+        e.preventDefault();
+        zone.classList.remove('drag-over');
+        const file = e.dataTransfer.files[0];
+        if (file && file.name.endsWith(accept)) onSelect(file);
+      });
+    }
+
+    setupDropZone(dropZonePly, fileInputPly, '.ply', file => {
+      selectedPly = file;
+      dropZonePly.querySelector('.drop-label').innerHTML = `<strong>${file.name}</strong> (${(file.size / 1e6).toFixed(1)} MB)`;
+      dropZonePly.querySelector('.drop-sublabel').textContent = 'Click to change';
+      dropZonePly.classList.add('file-selected');
+      updateUploadBtn();
+    });
+
+    // ---- Upload & process ----
+    uploadBtn.addEventListener('click', async () => {
+      if (!selectedPly) return;
+      uploadBtn.disabled = true;
+      statusArea.classList.remove('hidden');
+      setStatus('Uploading...', 10);
+
+      const formData = new FormData();
+      formData.append('ply_file', selectedPly);
+
+      try {
+        const uploadRes = await fetch('/api/label', { method: 'POST', body: formData });
+        if (!uploadRes.ok) {
+          const err = await uploadRes.json().catch(() => ({}));
+          throw new Error(err.detail || `Upload failed: ${uploadRes.statusText}`);
+        }
+        const { job_id } = await uploadRes.json();
+
+        // Poll for progress
+        setStatus('Processing...', 10);
+        let result;
+        while (true) {
+          await sleep(1500);
+          const pollRes = await fetch(`/api/status/${job_id}`);
+          if (!pollRes.ok) throw new Error(`Status check failed`);
+          result = await pollRes.json();
+
+          if (result.status === 'completed') {
+            setStatus('Done!', 100);
+            break;
+          } else if (result.status === 'failed') {
+            throw new Error(result.error || 'Processing failed');
+          } else {
+            let msg = result.progress || 'Processing...';
+            if (result.stage === 'preprocessing') msg = 'Voxelizing point cloud...';
+            if (result.stage === 'inference') msg = 'Running PTv3 inference (CUDA)...';
+            if (result.stage === 'postprocessing') msg = 'Upsampling + smoothing predictions...';
+            if (result.stage === 'writing') msg = 'Writing output files...';
+            if (result.stage === 'processing_remote') msg = 'Processing on cloud GPU...';
+            setStatus(msg, result.percent || 15);
+          }
+        }
+
+        // Download the labeled PLY directly
+        setStatus('Downloading point cloud...', 95);
+        const plyRes = await fetch(`/api/result/${job_id}/labeled.ply`);
+        if (!plyRes.ok) throw new Error('Failed to download result');
+        const plyBuffer = await plyRes.arrayBuffer();
+
+        showViewer(plyBuffer);
+      } catch (err) {
+        setStatus(`Error: ${err.message}`, 0);
+        uploadBtn.disabled = false;
+        console.error(err);
+      }
+    });
+
+    function setStatus(msg, pct) {
+      statusMsg.textContent = msg;
+      progressFill.style.width = `${pct}%`;
+      if (msg.startsWith('Error')) {
+        progressFill.classList.add('error');
+      } else {
+        progressFill.classList.remove('error');
+      }
+    }
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    // ---- Viewer ----
+    function showViewer(plyBuffer) {
+      uploadPanel.classList.add('hidden');
+      viewerWrapper.classList.remove('hidden');
+
+      initViewer('viewer-container');
+      const labelSet = loadPointCloud(plyBuffer, 'original');
+
+      // Show point count info
+      const stats = getPointStats();
+      const countEl = document.getElementById('point-count-info');
+      if (stats.total === stats.displayed) {
+        countEl.textContent = `${stats.total.toLocaleString()} pts`;
+      } else {
+        countEl.textContent = `${stats.displayed.toLocaleString()} / ${stats.total.toLocaleString()} pts`;
+        countEl.title = `Showing ${stats.displayed.toLocaleString()} of ${stats.total.toLocaleString()} points (downsampled for performance). Download includes all points.`;
+      }
+
+      // Build legend — sort label ids, put -1 (unlabelled) last
+      legendList.innerHTML = '';
+      const sortedIds = [...labelSet].sort((a, b) => {
+        if (a < 0) return 1;
+        if (b < 0) return -1;
+        return a - b;
+      });
+      sortedIds.forEach(id => {
+        const li = document.createElement('li');
+        const swatch = document.createElement('span');
+        swatch.className = 'swatch';
+        if (id < 0) {
+          swatch.style.background = '#262626';
+          li.appendChild(swatch);
+          li.appendChild(document.createTextNode('unlabelled'));
+        } else {
+          // Use viewer.js PALETTE for consistent colors
+          const paletteIdx = ((id % 200) + 200) % 200;
+          const name = (LABEL_NAMES[id] || `class_${id}`);
+          swatch.style.background = `rgb(${Math.round(PALETTE_RGB[paletteIdx][0])}, ${Math.round(PALETTE_RGB[paletteIdx][1])}, ${Math.round(PALETTE_RGB[paletteIdx][2])})`;
+          li.appendChild(swatch);
+          li.appendChild(document.createTextNode(name));
+        }
+        legendList.appendChild(li);
+      });
+    }
+
+    // RGB palette for legend (first 40 hand-tuned, rest generated)
+    // Must match viewer.js PALETTE * 255
+    const PALETTE_RGB = generatePaletteRGB();
+    function generatePaletteRGB() {
+      const base = [
+        [174,199,232],[196,156,148],[152,223,138],[247,182,210],[255,152,150],
+        [219,219,141],[44,160,44],[255,127,14],[199,199,199],[158,218,229],
+        [158,218,229],[188,189,34],[255,215,0],[140,86,75],[197,176,213],
+        [31,119,180],[255,127,14],[148,103,189],[23,190,207],[214,39,40],
+        [227,119,194],[247,182,210],[127,127,127],[255,69,0],[255,255,0],
+        [44,160,44],[152,223,138],[227,119,194],[148,103,189],[196,156,148],
+        [128,0,128],[199,199,199],[188,189,34],[219,219,141],[77,175,74],
+        [255,187,120],[0,191,255],[247,182,210],[247,182,210],[148,103,189],
+      ];
+      const result = [...base];
+      for (let i = 0; result.length < 200; i++) {
+        const hue = (i * 0.618033988749895) % 1.0;
+        const sat = 0.65 + (i % 3) * 0.15;
+        const val = 0.75 + (i % 4) * 0.06;
+        const [r, g, b] = hsvToRgb(hue, Math.min(sat, 1), Math.min(val, 1));
+        result.push([Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)]);
+      }
+      return result;
+    }
+
+    function hsvToRgb(h, s, v) {
+      let r, g, b;
+      const i = Math.floor(h * 6);
+      const f = h * 6 - i;
+      const p = v * (1 - s);
+      const q = v * (1 - f * s);
+      const t = v * (1 - (1 - f) * s);
+      switch (i % 6) {
+        case 0: r = v; g = t; b = p; break;
+        case 1: r = q; g = v; b = p; break;
+        case 2: r = p; g = v; b = t; break;
+        case 3: r = p; g = q; b = v; break;
+        case 4: r = t; g = p; b = v; break;
+        case 5: r = v; g = p; b = q; break;
+      }
+      return [r, g, b];
+    }
+
+    // Colour mode toggle
+    btnOriginal.addEventListener('click', () => {
+      setColorMode('original');
+      btnOriginal.classList.add('active');
+      btnLabels.classList.remove('active');
+    });
+    btnLabels.addEventListener('click', () => {
+      setColorMode('labels');
+      btnLabels.classList.add('active');
+      btnOriginal.classList.remove('active');
+    });
+
+    // Point size
+    pointSlider.addEventListener('input', () => setPointSize(parseFloat(pointSlider.value)));
+
+    // Download
+    btnDownload.addEventListener('click', () => {
+      const buf = getPointCloudBuffer();
+      if (!buf) return;
+      const blob = new Blob([buf], { type: 'application/octet-stream' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'labelled_cloud.ply';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    // Back button
+    btnBack.addEventListener('click', () => {
+      viewerWrapper.classList.add('hidden');
+      uploadPanel.classList.remove('hidden');
+      statusArea.classList.add('hidden');
+      selectedPly = null;
+      dropZonePly.querySelector('.drop-label').innerHTML = '<strong>Point Cloud</strong> (.ply)';
+      dropZonePly.querySelector('.drop-sublabel').textContent = 'PLY export from Polycam / KIRI Engine';
+      dropZonePly.classList.remove('file-selected');
+      uploadBtn.disabled = true;
+    });
+  </script>
+</body>
+</html>

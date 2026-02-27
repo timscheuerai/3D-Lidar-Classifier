@@ -1,0 +1,38 @@
+[project]
+name = "lidar-labeller"
+version = "0.2.0"
+description = "Auto-label 3D LiDAR scans using PTv3 (Point Transformer V3) with ScanNet200"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "python-multipart>=0.0.18",
+    "plyfile>=1.1",
+    "numpy>=1.26.0",
+    "open3d>=0.18.0",
+    "scipy>=1.12.0",
+    "torch>=2.5.1",
+    "torchvision>=0.20.1",
+    "Pillow>=10.0.0",
+    "aiofiles>=24.1.0",
+    "huggingface_hub>=0.20.0",
+    "addict>=2.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27.0",
+]
+modal = [
+    "modal>=0.66.0",
+]
+# CUDA-only packages (installed in Modal image, not locally):
+# spconv-cu124, torch-scatter, pointcept (from source)
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"

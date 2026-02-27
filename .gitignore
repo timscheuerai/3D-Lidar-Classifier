@@ -1,0 +1,41 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Uploads and results (potentially large)
+uploads/
+results/
+
+# Sample data (PLY files can be huge)
+sample_data/**/*.ply
+sample_data/**/*.jpg
+sample_data/**/*.jpeg
+sample_data/**/*.png
+
+# Model weights
+*.pth
+*.pt
+*.bin
+checkpoints/
+
+# Environment / secrets
+.env
+.env.*
+*.key
+*.pem
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
